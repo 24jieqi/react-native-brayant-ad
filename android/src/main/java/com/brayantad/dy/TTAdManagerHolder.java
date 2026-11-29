@@ -11,6 +11,7 @@ import com.bytedance.sdk.openadsdk.TTAdSdk;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 单例来保存TTAdManager实例，在需要初始化sdk的时候调用
@@ -18,6 +19,8 @@ import java.util.Map;
 public class TTAdManagerHolder {
   public static boolean sInit;
   public static Context mContext;
+  private static boolean mediationEnabled;
+  private static String initializedAppId;
 
   public static TTAdManager get() {
     if (!sInit) {
@@ -26,26 +29,34 @@ public class TTAdManagerHolder {
     return TTAdSdk.getAdManager();
   }
 
-  public static void init(Context context, String appid, Boolean debug) {
-    mContext = context;
-    doInit(context, appid, debug);
+  public static boolean isMediationEnabled() {
+    return mediationEnabled;
   }
 
   // 接入网盟广告sdk的初始化操作，详情见接入文档和穿山甲平台说明
-  private static void doInit(
-    final Context context,
-    final String appid,
-    final Boolean debug
-  ) {
-    if (!sInit) {
-      sInit = TTAdSdk.init(context, buildConfig(context, appid, debug));
+  public static void init(Context context, String appid, Boolean debug, Boolean useMediation) {
+    if (sInit) {
+      if ((useMediation != null && useMediation != mediationEnabled)
+        || (mediationEnabled && !Objects.equals(initializedAppId, appid))) {
+        throw new IllegalStateException("请重启应用后修改 GroMore 初始化配置");
+      }
+      return;
     }
+
+    boolean enableMediation = Boolean.TRUE.equals(useMediation);
+    sInit = TTAdSdk.init(context, buildConfig(appid, debug, enableMediation));
+    if (!sInit) {
+      throw new IllegalStateException("TTAdSdk.init 失败");
+    }
+    mContext = context;
+    mediationEnabled = enableMediation;
+    initializedAppId = appid;
   }
 
   private static TTAdConfig buildConfig(
-    Context context,
     String appid,
-    Boolean debug
+    Boolean debug,
+    boolean useMediation
   ) {
     return new TTAdConfig.Builder()
       .appId(appid)
@@ -55,6 +66,7 @@ public class TTAdManagerHolder {
       .debug(debug) //测试阶段打开，可以通过日志排查问题，上线时去除该调用
       .directDownloadNetworkType() //允许直接下载的网络状态集合
       .supportMultiProcess(false)
+      .useMediation(useMediation)
       .customController(buildPrivacyController())
       .build();
   }

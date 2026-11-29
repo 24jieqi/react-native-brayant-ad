@@ -26,10 +26,12 @@ const config = {
       )
     ),
 
-    extraNodeModules: modules.reduce((acc, name) => {
-      acc[name] = path.join(__dirname, 'node_modules', name);
-      return acc;
-    }, {}),
+    extraNodeModules: Object.fromEntries(
+      [...modules, '@babel/runtime'].map((name) => [
+        name,
+        path.join(__dirname, 'node_modules', name),
+      ])
+    ),
   },
 
   transformer: {

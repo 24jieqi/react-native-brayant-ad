@@ -6,8 +6,6 @@ import android.util.Log;
 
 import com.bytedance.sdk.openadsdk.TTAdManager;
 import com.bytedance.sdk.openadsdk.TTAdNative;
-import java.util.Objects;
-
 import com.bytedance.sdk.openadsdk.TTFullScreenVideoAd;
 import com.bytedance.sdk.openadsdk.TTNativeExpressAd;
 import com.bytedance.sdk.openadsdk.TTRewardVideoAd;
@@ -82,10 +80,10 @@ public class DyADCore {
   public static long splashPreloadTime = 0;             // 预加载成功时间戳
   public static final long SPLASH_PRELOAD_VALID_DURATION = 5 * 60 * 1000; // 预加载有效期5分钟
 
-  public static void initSdk(Context context, String appId, Boolean debug) {
-    if (TTAdManagerHolder.sInit && Objects.equals(tt_appid, appId)) {
-      //已初始化
-      Log.d(TAG, "已初始化 TTAdSdk tt_appid " + tt_appid);
+  public static void initSdk(Context context, String appId, Boolean debug, Boolean useMediation) {
+    boolean alreadyInitialized = TTAdManagerHolder.sInit;
+    TTAdManagerHolder.init(context, appId, debug, useMediation);
+    if (alreadyInitialized) {
       return;
     }
     tt_appid = appId;
@@ -96,8 +94,6 @@ public class DyADCore {
     //初始化回调结果
     resetRewardResult();
 
-    // step1: 初始化sdk appid
-    TTAdManagerHolder.init(context, appId, debug);
   }
 
   public static void prepareAdNative(Context context) {

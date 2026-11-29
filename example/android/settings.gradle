@@ -1,3 +1,14 @@
 rootProject.name = 'BrayantAdExample'
 include ':app'
-includeBuild('../node_modules/@react-native/gradle-plugin')
+
+def resolveReactNativeDependency = { name ->
+    providers.exec {
+        workingDir rootDir
+        commandLine 'node', '-p',
+            "require.resolve('${name}', {paths: [require.resolve('react-native/package.json')]})"
+    }.standardOutput.asText.get().trim()
+}
+
+apply from: resolveReactNativeDependency('@react-native-community/cli-platform-android/native_modules.gradle')
+applyNativeModulesSettingsGradle(settings)
+includeBuild(file(resolveReactNativeDependency('@react-native/gradle-plugin/package.json')).parentFile)

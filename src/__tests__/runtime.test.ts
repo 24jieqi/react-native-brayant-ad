@@ -116,6 +116,36 @@ describe('SDK 初始化', () => {
     expect(mockInitializeAdSdk).toHaveBeenCalledTimes(2);
   });
 
+  it('Android 首次初始化透传 GroMore 开关，拒绝并发或后续切换', async () => {
+    let resolveInitialization: ((value: boolean) => void) | undefined;
+    mockInitializeAdSdk.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        resolveInitialization = resolve;
+      })
+    );
+    const config = {
+      appId: 'app-id',
+      allowInitialization: true,
+      useMediation: true,
+    };
+
+    const first = initializeAdSdk(config);
+    expect(mockInitializeAdSdk).toHaveBeenCalledWith(config);
+    await expect(
+      initializeAdSdk({ ...config, useMediation: false })
+    ).rejects.toThrow('SDK 正在使用另一种 GroMore 配置初始化');
+    resolveInitialization?.(true);
+    await expect(first).resolves.toEqual({ initialized: true, reused: false });
+    await expect(initializeAdSdk(config)).resolves.toEqual({
+      initialized: true,
+      reused: true,
+    });
+    await expect(
+      initializeAdSdk({ ...config, useMediation: false })
+    ).rejects.toThrow('请重启应用后修改 GroMore 初始化配置');
+    expect(mockInitializeAdSdk).toHaveBeenCalledTimes(1);
+  });
+
   it('隐私未授权时不调用原生初始化', async () => {
     await expect(
       initializeAdSdk({

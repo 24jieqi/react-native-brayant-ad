@@ -6,6 +6,7 @@ import static com.facebook.react.bridge.UiThreadUtil.runOnUiThread;
 import android.app.Activity;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.RelativeLayout;
 
 import androidx.annotation.NonNull;
@@ -13,15 +14,23 @@ import androidx.annotation.NonNull;
 import com.brayantad.R;
 import com.brayantad.core.AdResourcePool;
 import com.brayantad.dy.DyADCore;
+import com.brayantad.dy.TTAdManagerHolder;
+import com.brayantad.dy.feedAd.MediationFeedLoader;
 import com.brayantad.utils.DislikeDialog;
 import com.bytedance.sdk.openadsdk.AdSlot;
 import com.bytedance.sdk.openadsdk.DislikeInfo;
 import com.bytedance.sdk.openadsdk.FilterWord;
 import com.bytedance.sdk.openadsdk.TTAdConstant;
 import com.bytedance.sdk.openadsdk.TTAdDislike;
+import com.bytedance.sdk.openadsdk.TTAdLoadType;
 import com.bytedance.sdk.openadsdk.TTAdNative;
 import com.bytedance.sdk.openadsdk.TTAppDownloadListener;
+import com.bytedance.sdk.openadsdk.TTClientBidding;
+import com.bytedance.sdk.openadsdk.TTFeedAd;
 import com.bytedance.sdk.openadsdk.TTNativeExpressAd;
+import com.bytedance.sdk.openadsdk.mediation.ad.MediationExpressRenderListener;
+import com.bytedance.sdk.openadsdk.mediation.manager.MediationAdEcpmInfo;
+import com.bytedance.sdk.openadsdk.mediation.manager.MediationNativeManager;
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactContext;
 import com.facebook.react.bridge.WritableMap;
@@ -50,6 +59,8 @@ public class FeedAdView extends RelativeLayout {
   private boolean mHasRenderedAd = false;
   private boolean mHasPresentedAd = false;
   private boolean mPendingPresentation = false;
+  private boolean mDestroyed = false;
+  private MediationAdEcpmInfo mShowEcpm;
   private View mObservedAdView;
   private View.OnLayoutChangeListener mAdLayoutListener;
   private int mReportedAdHeight = 0;
@@ -58,7 +69,7 @@ public class FeedAdView extends RelativeLayout {
   private final Runnable mShowAdRunnable = this::showAdNow;
 
   // 当前展示的广告实例，用于资源释放
-  private TTNativeExpressAd mCurrentAd;
+  private TTClientBidding mCurrentAd;
 
   public FeedAdView(ReactContext context) {
     super(context);
@@ -82,7 +93,7 @@ public class FeedAdView extends RelativeLayout {
 
   public void setCodeId(String codeId) {
     Log.d(TAG, "setCodeId: " + codeId + ", _expectedWidth:" + _expectedWidth);
-    _codeid = codeId;
+    _codeid = codeId == null ? "" : codeId;
     scheduleShowAd();
   }
 
@@ -120,7 +131,7 @@ public class FeedAdView extends RelativeLayout {
   }
 
   private void showAdNow() {
-    if (!mVisible) {
+    if (mDestroyed || !mVisible) {
       super.setVisibility(View.INVISIBLE);
       return;
     }
@@ -157,6 +168,8 @@ public class FeedAdView extends RelativeLayout {
     mHasRenderedAd = false;
     mHasPresentedAd = false;
     mPendingPresentation = false;
+    mShowEcpm = null;
+    mSource = "realtime";
     requestStartTime = System.currentTimeMillis();
     Log.d(
       TAG,
@@ -174,18 +187,21 @@ public class FeedAdView extends RelativeLayout {
       _expectedWidth,
       0
     );
-    TTNativeExpressAd cachedAd =
-      pooledEntry != null && pooledEntry.resource instanceof TTNativeExpressAd
-        ? (TTNativeExpressAd) pooledEntry.resource
-        : null;
-    if (cachedAd != null) {
-      mSource = "preloaded";
-      emitV2Event("loaded", null, 0, 0);
-      if (mCurrentAd != null) {
-        mCurrentAd.destroy();
-      }
-      mCurrentAd = cachedAd;
-      _showTTAd(cachedAd);
+    boolean useMediation = !mRequestId.isEmpty() && TTAdManagerHolder.isMediationEnabled();
+    Object cachedAd = pooledEntry == null ? null : pooledEntry.resource;
+    if (useMediation && cachedAd instanceof TTFeedAd) {
+      onFeedLoaded((TTFeedAd) cachedAd, "preloaded");
+      return;
+    }
+    if (!useMediation && cachedAd instanceof TTNativeExpressAd) {
+      onFeedLoaded((TTNativeExpressAd) cachedAd, "preloaded");
+      return;
+    }
+    if (cachedAd instanceof TTClientBidding) {
+      destroyAd((TTClientBidding) cachedAd);
+    }
+    if (useMediation) {
+      loadMediationFeed(activity);
       return;
     }
     // 信息流广告原来不能提前预加载，很容易出现超时，必须当场加载
@@ -195,6 +211,48 @@ public class FeedAdView extends RelativeLayout {
         loadTTFeedAd();
       }
     );
+  }
+
+  private void loadMediationFeed(Activity activity) {
+    MediationFeedLoader.load(
+      DyADCore.ttAdManager.createAdNative(activity), _codeid, _expectedWidth, TTAdLoadType.LOAD,
+      new TTAdNative.FeedAdListener() {
+        @Override
+        public void onError(int code, String message) {
+          runOnUiThread(() -> onFeedLoadError("GroMore 加载失败：" + code + "，" + message));
+        }
+
+        @Override
+        public void onFeedAdLoad(List<TTFeedAd> ads) {
+          runOnUiThread(() -> {
+            if (ads == null || ads.isEmpty()) {
+              onFeedLoadError("GroMore 信息流未返回广告");
+              return;
+            }
+            onFeedLoaded(ads.get(0), "realtime");
+          });
+        }
+      }
+    );
+  }
+
+  private void onFeedLoadError(String message) {
+    if (!mDestroyed) {
+      mIsAdLoading = false;
+      onAdError(message);
+    }
+  }
+
+  private void onFeedLoaded(TTClientBidding ad, String source) {
+    if (mDestroyed) {
+      destroyAd(ad);
+      return;
+    }
+    destroyAd(mCurrentAd);
+    mCurrentAd = ad;
+    mSource = source;
+    emitV2Event("loaded", null, 0, 0);
+    _showTTAd(ad);
   }
 
   // 显示头条的信息流广告
@@ -212,46 +270,33 @@ public class FeedAdView extends RelativeLayout {
         .build();
 
     // 请求广告，对请求回调的广告作渲染处理
-    final FeedAdView _this = this;
     DyADCore.TTAdSdk.loadNativeExpressAd(
       adSlot,
       new TTAdNative.NativeExpressAdListener() {
 
         @Override
         public void onError(int code, String message) {
-          mIsAdLoading = false;
-          message =
-            "错误结果 loadNativeExpressAd onAdError: " + code + ", " + message;
-          // TToast.show(getContext(), message);
-          Log.d(TAG, message);
-          _this.onAdError(message);
+          runOnUiThread(() ->
+            onFeedLoadError("错误结果 loadNativeExpressAd onAdError: " + code + ", " + message)
+          );
         }
 
         @Override
         public void onNativeExpressAdLoad(List<TTNativeExpressAd> ads) {
-          Log.d(TAG, "onNativeExpressAdLoad: !!!");
-          if (ads == null || ads.isEmpty()) {
-            mIsAdLoading = false;
-            _this.onAdError("加载成功无广告内容");
-            return;
-          }
-
-          TTNativeExpressAd ad = ads.get(0);
-          if (_this.mCurrentAd != null) {
-            _this.mCurrentAd.destroy();
-          }
-          // 保存广告引用，用于后续销毁
-          _this.mCurrentAd = ad;
-          _this.mSource = "realtime";
-          _this.emitV2Event("loaded", null, 0, 0);
-          _showTTAd(ad);
+          runOnUiThread(() -> {
+            if (ads == null || ads.isEmpty()) {
+              onFeedLoadError("加载成功无广告内容");
+              return;
+            }
+            onFeedLoaded(ads.get(0), "realtime");
+          });
         }
       }
     );
   }
 
   // 显示广告
-  private void _showTTAd(final TTNativeExpressAd ad) {
+  private void _showTTAd(final TTClientBidding ad) {
     Activity activity = mContext != null ? mContext : reactContext.getCurrentActivity();
     if (activity == null) {
       mIsAdLoading = false;
@@ -261,17 +306,153 @@ public class FeedAdView extends RelativeLayout {
     mContext = activity;
     activity.runOnUiThread(
       () -> {
-        bindAdListener(ad);
-        emitV2Event("rendering", null, 0, 0);
-        ad.render();
+        if (ad != mCurrentAd) {
+          return;
+        }
+        if (ad instanceof TTFeedAd) {
+          renderMediationAd((TTFeedAd) ad);
+        } else {
+          TTNativeExpressAd expressAd = (TTNativeExpressAd) ad;
+          bindAdListener(expressAd);
+          emitV2Event("rendering", null, 0, 0);
+          expressAd.render();
+        }
       }
     );
   }
 
+  private void renderMediationAd(TTFeedAd ad) {
+    MediationNativeManager manager = ad.getMediationManager();
+    if (manager == null || !manager.isReady() || !manager.isExpress()) {
+      onFeedRenderError(ad, "GroMore 信息流没有可展示的模板广告");
+      return;
+    }
+
+    ad.setExpressRenderListener(new MediationExpressRenderListener() {
+      @Override
+      public void onRenderSuccess(View view, float width, float height, boolean isExpress) {
+        runOnUiThread(() -> {
+          if (ad == mCurrentAd) {
+            // GroMore 的模板视图由广告实例提供，回调参数可能是 SDK 内部视图。
+            View adView = ad.getAdView();
+            if (adView == null) {
+              onFeedRenderError(ad, "GroMore 信息流未返回模板视图");
+              return;
+            }
+            if (!mHasRenderedAd && adView.getParent() instanceof ViewGroup) {
+              ((ViewGroup) adView.getParent()).removeView(adView);
+            }
+            showRenderedAd(ad, adView, width, height);
+          }
+        });
+      }
+
+      @Override
+      public void onRenderFail(View view, String message, int code) {
+        runOnUiThread(() -> onFeedRenderError(ad, "GroMore 渲染失败：" + code + "，" + message));
+      }
+
+      @Override
+      public void onAdClick() {
+        runOnUiThread(() -> {
+          if (ad == mCurrentAd) {
+            FeedAdView.this.onAdClick();
+          }
+        });
+      }
+
+      @Override
+      public void onAdShow() {
+        runOnUiThread(() -> onFeedPresented(ad, manager));
+      }
+    });
+    if (manager.hasDislike()) {
+      ad.setDislikeCallback(mContext, new TTAdDislike.DislikeInteractionCallback() {
+        @Override
+        public void onShow() {}
+
+        @Override
+        public void onSelected(int position, String value, boolean enforce) {
+          runOnUiThread(() -> {
+            if (ad == mCurrentAd) {
+              RelativeLayout container = findViewById(R.id.feed_container);
+              container.removeAllViews();
+              mCurrentAd = null;
+              ad.destroy();
+              onAdClose(value);
+            }
+          });
+        }
+
+        @Override
+        public void onCancel() {}
+      });
+    }
+    emitV2Event("rendering", null, 0, 0);
+    ad.render();
+  }
+
+  private void onFeedRenderError(TTClientBidding ad, String message) {
+    if (ad != mCurrentAd) {
+      return;
+    }
+    mIsAdLoading = false;
+    if (ad instanceof TTFeedAd) {
+      mCurrentAd = null;
+      destroyAd(ad);
+    }
+    onAdError(message);
+  }
+
+  private void onFeedPresented(TTClientBidding ad, MediationNativeManager manager) {
+    if (ad != mCurrentAd || mHasPresentedAd || mPendingPresentation) {
+      return;
+    }
+    mShowEcpm = manager != null ? manager.getShowEcpm() : null;
+    if (!mHasRenderedAd) {
+      mPendingPresentation = true;
+      return;
+    }
+    mHasPresentedAd = true;
+    emitV2Event("presented", null, 0, 0);
+  }
+
+  private void showRenderedAd(TTClientBidding ad, View view, float width, float height) {
+    if (ad != mCurrentAd) {
+      return;
+    }
+    mIsAdLoading = false;
+    boolean firstRender = !mHasRenderedAd;
+    mHasRenderedAd = true;
+    if (firstRender) {
+      observeAdLayout(ad, view);
+      RelativeLayout container = findViewById(R.id.feed_container);
+      if (container != null) {
+        container.removeAllViews();
+        container.addView(view);
+      }
+    }
+    FeedAdView.this.setVisibility(mVisible ? View.VISIBLE : View.INVISIBLE);
+    // 先测量完整素材，SDK 回调尺寸仅在视图尚无有效尺寸时兜底。
+    layoutAdContent();
+    if (mReportedAdHeight <= 0) {
+      int renderedWidth = (int) Math.ceil(width);
+      int renderedHeight = (int) Math.ceil(height);
+      mReportedAdHeight = renderedHeight;
+      mReportedAdWidth = renderedWidth;
+      onAdLayout(renderedWidth, renderedHeight);
+      emitV2Event("rendered", null, renderedWidth, renderedHeight);
+    }
+    requestLayout();
+    if (mPendingPresentation && !mHasPresentedAd) {
+      mPendingPresentation = false;
+      mHasPresentedAd = true;
+      emitV2Event("presented", null, mReportedAdWidth, mReportedAdHeight);
+    }
+  }
+
   // 绑定Feed express ================================
   private final void bindAdListener(TTNativeExpressAd ad) {
-    final FeedAdView _this = this;
-    final RelativeLayout mExpressContainer = findViewById(R.id.feed_container);
     ad.setExpressInteractionListener(
       new TTNativeExpressAd.ExpressAdInteractionListener() {
 
@@ -287,69 +468,21 @@ public class FeedAdView extends RelativeLayout {
 
         @Override
         public void onAdShow(View view, int type) {
-          if (ad != mCurrentAd || mHasPresentedAd) {
-            return;
-          }
-          if (!mHasRenderedAd) {
-            mPendingPresentation = true;
-            return;
-          }
-          mHasPresentedAd = true;
-          Log.d(
-            TAG,
-            "render onAdShow:" + (System.currentTimeMillis() - requestStartTime)
-          );
-          emitV2Event("presented", null, 0, 0);
+          onFeedPresented(ad, null);
         }
 
         @Override
         public void onRenderFail(View view, String msg, int code) {
-          if (ad != mCurrentAd) {
-            return;
-          }
-          mIsAdLoading = false;
-          Log.d(TAG, "render fail:" + (System.currentTimeMillis() - requestStartTime));
-          _this.onAdError("加载成功 渲染失败 code:" + code);
+          onFeedRenderError(ad, "加载成功 渲染失败 code:" + code);
         }
 
         @Override
         public void onRenderSuccess(View view, float width, float height) {
-          if (ad != mCurrentAd) {
-            return;
-          }
-          Log.d(
-            TAG,
-            "渲染成功: requestId=" + mRequestId +
-              ", sdk=" + width + "x" + height + "dp" +
-              ", view=" + getWidth() + "x" + getHeight() + "px"
-          );
-          mIsAdLoading = false;
-          boolean firstRender = !mHasRenderedAd;
-          mHasRenderedAd = true;
-          if (firstRender) {
-            observeAdLayout(ad, view);
-            RelativeLayout mExpressContainer = findViewById(R.id.feed_container);
-            if (mExpressContainer != null) {
-              mExpressContainer.removeAllViews();
-              mExpressContainer.addView(view);
-            }
-          }
-          FeedAdView.this.setVisibility(mVisible ? View.VISIBLE : View.INVISIBLE);
-          // 先测量完整素材，SDK 回调尺寸仅在视图尚无有效尺寸时兜底。
-          layoutAdContent();
-          if (mReportedAdHeight <= 0) {
-            int renderedWidth = (int) Math.ceil(width);
-            int renderedHeight = (int) Math.ceil(height);
-            mReportedAdHeight = renderedHeight;
-            mReportedAdWidth = renderedWidth;
-            onAdLayout(renderedWidth, renderedHeight);
-            emitV2Event("rendered", null, renderedWidth, renderedHeight);
-          }
-          requestLayout();
-          if (mPendingPresentation && !mHasPresentedAd) {
-            mPendingPresentation = false;
-            mHasPresentedAd = true;
-            emitV2Event("presented", null, mReportedAdWidth, mReportedAdHeight);
+          View adView = view != null ? view : ad.getExpressAdView();
+          if (adView != null) {
+            showRenderedAd(ad, adView, width, height);
+          } else {
+            onFeedRenderError(ad, "信息流未返回模板视图");
           }
         }
       }
@@ -473,7 +606,7 @@ public class FeedAdView extends RelativeLayout {
     emitV2Event("rendered", null, measuredWidth, measuredHeight);
   }
 
-  private void observeAdLayout(TTNativeExpressAd ad, View view) {
+  private void observeAdLayout(TTClientBidding ad, View view) {
     clearAdLayoutListener();
     mObservedAdView = view;
     mAdLayoutListener = (changedView, left, top, right, bottom,
@@ -634,6 +767,16 @@ public class FeedAdView extends RelativeLayout {
       event.putString("action", action);
     }
     event.putString("source", mSource);
+    if ("presented".equals(state) && action == null && mShowEcpm != null) {
+      String network = mShowEcpm.getSdkName();
+      String slotId = mShowEcpm.getSlotId();
+      if (network != null && !network.isEmpty() && slotId != null && !slotId.isEmpty()) {
+        WritableMap mediation = Arguments.createMap();
+        mediation.putString("network", network);
+        mediation.putString("slotId", slotId);
+        event.putMap("mediation", mediation);
+      }
+    }
     event.putDouble(
       "elapsedMs",
       requestStartTime > 0 ? System.currentTimeMillis() - requestStartTime : 0
@@ -661,11 +804,13 @@ public class FeedAdView extends RelativeLayout {
    */
   public void destroy() {
     Log.d(TAG, "destroy: 释放广告资源");
+    mDestroyed = true;
     mIsAdLoading = false;
     clearAdLayoutListener();
     mHasRenderedAd = false;
     mHasPresentedAd = false;
     mPendingPresentation = false;
+    mShowEcpm = null;
     removeCallbacks(mShowAdRunnable);
     // 清空广告容器
     final RelativeLayout mExpressContainer = findViewById(R.id.feed_container);
@@ -673,13 +818,20 @@ public class FeedAdView extends RelativeLayout {
       mExpressContainer.removeAllViews();
     }
     // 销毁广告实例，释放原生资源
-    if (mCurrentAd != null) {
-      mCurrentAd.destroy();
-      mCurrentAd = null;
-    }
+    TTClientBidding ad = mCurrentAd;
+    mCurrentAd = null;
+    destroyAd(ad);
     // 移除所有子视图
     removeAllViews();
     removeCallbacks(mLayoutAdRunnable);
+  }
+
+  private static void destroyAd(TTClientBidding ad) {
+    if (ad instanceof TTFeedAd) {
+      ((TTFeedAd) ad).destroy();
+    } else if (ad instanceof TTNativeExpressAd) {
+      ((TTNativeExpressAd) ad).destroy();
+    }
   }
 
   @Override

@@ -4,6 +4,7 @@ import android.view.View;
 import android.view.ViewGroup;
 
 import com.bytedance.sdk.openadsdk.CSJSplashAd;
+import com.bytedance.sdk.openadsdk.TTFeedAd;
 import com.bytedance.sdk.openadsdk.TTNativeExpressAd;
 
 import java.util.Iterator;
@@ -123,6 +124,8 @@ public final class AdResourcePool {
   private static void destroy(Object resource) {
     if (resource instanceof TTNativeExpressAd) {
       ((TTNativeExpressAd) resource).destroy();
+    } else if (resource instanceof TTFeedAd) {
+      ((TTFeedAd) resource).destroy();
     } else if (resource instanceof CSJSplashAd) {
       View splashView = ((CSJSplashAd) resource).getSplashView();
       if (splashView != null && splashView.getParent() instanceof ViewGroup) {

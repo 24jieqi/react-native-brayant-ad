@@ -14,12 +14,16 @@ import com.brayantad.core.AdResourcePool;
 import com.brayantad.core.InterstitialAdController;
 import com.brayantad.core.RewardedAdController;
 import com.brayantad.dy.DyADCore;
+import com.brayantad.dy.TTAdManagerHolder;
+import com.brayantad.dy.feedAd.MediationFeedLoader;
 import com.brayantad.dy.splash.activity.SplashActivity;
 import com.bytedance.sdk.openadsdk.AdSlot;
 import com.bytedance.sdk.openadsdk.CSJAdError;
 import com.bytedance.sdk.openadsdk.CSJSplashAd;
+import com.bytedance.sdk.openadsdk.TTAdLoadType;
 import com.bytedance.sdk.openadsdk.TTAdNative;
 import com.bytedance.sdk.openadsdk.TTAdSdk;
+import com.bytedance.sdk.openadsdk.TTFeedAd;
 import com.bytedance.sdk.openadsdk.TTNativeExpressAd;
 import com.bytedance.sdk.openadsdk.TTFullScreenVideoAd;
 import com.bytedance.sdk.openadsdk.TTRewardVideoAd;
@@ -58,14 +62,14 @@ public class AdManager extends ReactContextBaseJavaModule {
   @ReactMethod
   public void init(ReadableMap options, Promise promise) {
     //默认头条穿山甲
-    DyADCore.tt_appid = options.hasKey("appid") ? options.getString("appid") : DyADCore.tt_appid;
+    String appId = options.hasKey("appid") ? options.getString("appid") : DyADCore.tt_appid;
     DyADCore.debug = options.hasKey("debug") ? options.getBoolean("debug") : DyADCore.debug;
     DyADCore.rewardName = options.hasKey("reward") ? options.getString("reward") : DyADCore.rewardName;
     DyADCore.rewardAmount = options.hasKey("amount") ? options.getInt("amount") : DyADCore.rewardAmount;
     DyADCore.appName = options.hasKey("app") ? options.getString("app") : DyADCore.appName;
 
-    if (DyADCore.tt_appid != null) {
-      initializeSdkOnUiThread(DyADCore.tt_appid, promise);
+    if (appId != null) {
+      initializeSdkOnUiThread(appId, null, promise);
       return;
 //      if (options.hasKey("codeid_reward_video")) {
 //        DyADCore.codeid_reward_video = options.getString("codeid_reward_video");
@@ -119,18 +123,20 @@ public class AdManager extends ReactContextBaseJavaModule {
       return;
     }
 
-    DyADCore.tt_appid = appId;
     DyADCore.debug = options.hasKey("debug") && options.getBoolean("debug");
     DyADCore.appName = options.hasKey("appName")
       ? options.getString("appName")
       : DyADCore.appName;
-    initializeSdkOnUiThread(appId, promise);
+    Boolean useMediation = options.hasKey("useMediation") && !options.isNull("useMediation")
+      ? options.getBoolean("useMediation")
+      : null;
+    initializeSdkOnUiThread(appId, useMediation, promise);
   }
 
-  private void initializeSdkOnUiThread(String appId, Promise promise) {
+  private void initializeSdkOnUiThread(String appId, Boolean useMediation, Promise promise) {
     UiThreadUtil.runOnUiThread(() -> {
       try {
-        DyADCore.initSdk(reactAppContext, appId, DyADCore.debug);
+        DyADCore.initSdk(reactAppContext, appId, DyADCore.debug, useMediation);
         if (TTAdSdk.isSdkReady()) {
           prepareAdNative();
           promise.resolve(true);
@@ -156,7 +162,7 @@ public class AdManager extends ReactContextBaseJavaModule {
           }
         });
       } catch (RuntimeException exception) {
-        promise.reject(TAG, "广告 SDK 初始化失败", exception);
+        promise.reject(TAG, "广告 SDK 初始化失败：" + exception.getMessage(), exception);
       }
     });
   }
@@ -186,6 +192,11 @@ public class AdManager extends ReactContextBaseJavaModule {
       return;
     }
 
+    if ("feed".equals(format) && TTAdManagerHolder.isMediationEnabled()) {
+      preloadMediationFeed(requestId, slotId, width, height, promise);
+      return;
+    }
+
     if ("feed".equals(format) || "banner".equals(format)) {
       preloadExpressAd(requestId, format, slotId, width, height, promise);
       return;
@@ -207,6 +218,35 @@ public class AdManager extends ReactContextBaseJavaModule {
     }
 
     promise.reject(TAG, "unsupported format: " + format);
+  }
+
+  private void preloadMediationFeed(
+    String requestId, String slotId, int width, int height, Promise promise
+  ) {
+    int resolvedWidth = width > 0 ? width : 375;
+    UiThreadUtil.runOnUiThread(() ->
+      MediationFeedLoader.load(
+        DyADCore.TTAdSdk, slotId, resolvedWidth, TTAdLoadType.PRELOAD,
+        new TTAdNative.FeedAdListener() {
+          @Override
+          public void onError(int code, String message) {
+            promise.reject(String.valueOf(code), message);
+          }
+
+          @Override
+          public void onFeedAdLoad(List<TTFeedAd> ads) {
+            if (ads == null || ads.isEmpty()) {
+              promise.reject(TAG, "GroMore 信息流未返回广告");
+              return;
+            }
+            AdResourcePool.Entry entry = AdResourcePool.put(
+              requestId, "feed", slotId, resolvedWidth, height, ads.get(0)
+            );
+            promise.resolve(toTokenMap(entry));
+          }
+        }
+      )
+    );
   }
 
   private void preloadExpressAd(

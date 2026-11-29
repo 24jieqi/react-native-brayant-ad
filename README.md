@@ -360,6 +360,18 @@ const token = await preloadFeedAd(request);
 - 初始高度来自 `request.size.height`，未传时先使用 `1`，渲染成功后按原生事件高度更新。
 - 预加载命中备用广告位时，会先展示该广告位；失败后再回到请求中的其他广告位。
 
+### Android GroMore 模板信息流
+
+首次调用 `initializeAdSdk` 时传入 GroMore 应用 ID 和 `useMediation: true`。应用进程内沿用首次初始化的聚合设置。用 `createAdRequest({ format: 'feed', slotIds: [聚合广告位ID], scene: 'article-list' })` 创建请求，交给现有的 `FeedAd` 组件。实际曝光时，`presented` 事件中的 `slotId` 是请求使用的聚合位，`mediation.network` 和 `mediation.slotId` 是 SDK 返回的实际广告网络和来源代码位。 [GroMore Android 信息流文档](https://www.csjplatform.com/supportcenter/28662)
+
+本库的 Android 融合 SDK 版本为 `7.8.1.4`。示例应用的 Debug 构建引入优量汇 SDK `4.701.1571` 和 GDT 适配器 `4.701.1571.0`。宿主应用接入优量汇时，需要在自己的 Gradle 依赖和清单中配置对应的 SDK、适配器和 Provider。 [GroMore Android 工程配置](https://www.csjplatform.com/supportcenter/28659)
+
+双源验收使用 Android 示例包名 `com.brayantadexample`：
+
+1. 在专用测试应用下配置一个 GroMore 模板信息流聚合位，绑定穿山甲和优量汇各自的模板信息流代码位。
+2. 运行 `pnpm --dir example start` 启动 Metro，在另一个终端运行 `pnpm --dir example android` 安装并打开 Debug 示例。「GroMore 信息流」会预填测试应用 ID 和聚合广告位 ID。需要切换测试位时可直接编辑，确认后初始化并请求广告。
+3. 依次在测试位只启用穿山甲、只启用优量汇。每次等待后台配置生效后重启示例，用相同聚合位重新请求，滚动到广告卡片并核对页面和日志中的曝光来源与代码位。各留一张截图和一条「GroMore 信息流曝光」日志，完成后恢复双源。
+
 ## Banner（v2 推荐）
 
 ```tsx

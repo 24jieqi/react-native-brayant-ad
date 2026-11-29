@@ -54,6 +54,8 @@ export interface AdSdkConfig {
   appId: string;
   appName?: string;
   debug?: boolean;
+  /** Android 首次初始化时开启 GroMore 聚合。 */
+  useMediation?: boolean;
   allowInitialization: boolean;
 }
 
@@ -94,6 +96,11 @@ export interface AdEvent {
   action?: AdEventAction;
   source: 'preloaded' | 'realtime';
   elapsedMs: number;
+  /** Android GroMore 实际曝光使用的广告网络和该网络的代码位。 */
+  mediation?: {
+    network: string;
+    slotId: string;
+  };
   width?: number;
   height?: number;
   error?: AdError;
